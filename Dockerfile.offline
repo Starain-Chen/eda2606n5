@@ -1,0 +1,32 @@
+FROM edarace-agent-base:ubuntu24
+
+WORKDIR /submission
+COPY wheels /submission/wheels
+COPY requirements.txt /submission/requirements.txt
+RUN python3 -m pip install --no-index --find-links=/submission/wheels --target=/submission/vendor -r /submission/requirements.txt
+ENV PYTHONPATH="/submission/vendor"
+RUN python3 -c "import numpy, scipy, PIL, onnxruntime; print('Offline dependencies OK')"
+
+# 终测由平台注入 LLM_API_KEY、LLM_BASE_URL、LLM_MODEL，包内不含任何凭据。
+
+COPY agent.py pin_repair.py hybrid_router.py local_detector.py coordinates.py result_format.py vision.py symbol_review.py symbol_geometry.py overlap_geometry.py tile_model.py tile_prompt.txt ic_library.json semantics.py palette.py run.sh /submission/
+RUN chmod +x /submission/run.sh
+ENTRYPOINT ["/submission/run.sh"]
+
+# v3: bounded requests and compact non-thinking output
+ENV LLM_ENABLE_THINKING="0"
+ENV LLM_WORKERS="6"
+ENV LLM_TIMEOUT_SECONDS="180"
+ENV LLM_MAX_TOKENS="16384"
+
+ENV LLM_SINGLE_VIEW=0
+ENV LLM_REVIEW_MAX_SIDE=800
+
+COPY models /submission/models
+ENV HYBRID_REVIEW_ROUTER="enabled"
+ENV LOCAL_DETECTOR_WEIGHTS="/submission/models/detector.onnx"
+RUN python3 -c "import onnxruntime as o; o.InferenceSession('/submission/models/detector.onnx', providers=['CPUExecutionProvider']); print('v12 model OK')"
+
+ENV LLM_COMPACT_AUDIT="1"
+
+ENV LLM_AUDIT_REUSE_PINS="1"
