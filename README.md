@@ -14,15 +14,130 @@ VLSI CAD Fall 2026 课程项目 ｜ 选题来自 2026 EDA 精英挑战赛 赛题
 | 晋级队伍排名 | 33 / 61 |
 | 平均 token | 约 3.5 万 / 例 |
 
+## 复现需要准备什么
+
+| 需要 | 说明 |
+|---|---|
+| 运行环境 | Docker（可联网安装依赖），或 Python 3.12 + pip |
+| 一组原理图图像 | `.png / .jpg / .jpeg`，文件名即案例名且互不相同（如 `6.png`、`12.png`） |
+| 千问（Qwen）多模态 API | 使用 OpenAI 兼容的 `chat/completions` 接口；默认指向阿里云百炼 `https://dashscope.aliyuncs.com/compatible-mode/v1`，默认模型 `qwen3.8-flash`，可用环境变量覆盖 |
+
+> 仓库**不含任何 API 密钥**，也**不含官方评测集图像**（仅附一张公开样例 `sample/6.png` 用于冒烟测试）。评测图像来自赛题平台/课程方，请自行放入输入目录。
+
+## API 配置
+
+比赛终测由平台注入模型配置。课程复现需要运行者自行提供千问 API Key，调用消耗该密钥所属账号的额度，可能产生费用。使用千问服务无需 OpenAI 账号。完整推理会将图片区域发送到配置的模型服务，请使用可信的官方接口和允许上传的图像。
+
+在仓库根目录执行以下命令，已有 .env 时请直接编辑，避免覆盖。
+
+- Windows PowerShell 用 `Copy-Item .env.example .env`
+- Linux 或 macOS 用 `cp .env.example .env`
+
+在本地编辑 `.env`，填写自己的密钥，并按千问控制台确认同一服务对应的接口地址和可用模型。地址不含 `/chat/completions`，程序会自动追加。模型需要支持图片输入和 `enable_thinking=false`。不要把真实密钥写入 README、模板、源码或 Dockerfile。不要上传 .env，网页上传时也要手动排除。
+
+| 变量 | 含义 | 默认值 |
+|---|---|---|
+| `LLM_API_KEY` | 密钥（**必填**，缺失会直接退出） | 无 |
+| `LLM_BASE_URL` | OpenAI 兼容接口根地址 | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
+| `LLM_MODEL` | 多模态模型名 | `qwen3.8-flash` |
+
+## 复现步骤
+
+### 1. 构建镜像
+
+```bash
+git clone https://github.com/Starain-Chen/eda2606n5.git
+cd eda2606n5
+docker build -t eda2606n5 .
+```
+
+> `Dockerfile` 通过 PyPI 安装依赖，构建时需要联网。
+> 若需离线构建，使用 `Dockerfile.offline`，并把提交包的 `wheels/` 目录放回仓库根目录（约 95 MB，仓库未收录）。
+
+### 2. 准备输入与输出目录
+
+```text
+input/
+├── 6.png
+├── 12.png
+└── ...
+```
+
+输入目录会被**递归扫描**所有 `.png/.jpg/.jpeg`；只按文件名（不含扩展名）区分案例，**不同子目录下不允许同名**，否则程序报错退出。
+
+### 3. 运行
+
+在仓库根目录执行，先创建本地 input 和 output 目录并放入图片。
+
+```bash
+docker run --rm --env-file .env -v "$PWD/input:/data:ro" -v "$PWD/output:/out" eda2606n5 -input /data -output /out
+```
+
+### 3.1 用公开样例测试
+
+仓库自带 `sample/6.png` 和人工对照标注 `sample/6_GT.json`。先创建 out_smoke 目录。以下命令会实际调用模型并可能计费。
+
+```bash
+docker run --rm --env-file .env -v "$PWD/sample:/data:ro" -v "$PWD/out_smoke:/out" eda2606n5 -input /data -output /out
+```
+
+查看 `out_smoke/final_results/6_Pred.json` 和 `out_smoke/decision_log.json`，并核对 `out_smoke/diagnostics/tile_status.json` 中的请求状态。仅生成文件无法证明 API 调用成功。
+
+### 4. 查看输出
+
+```text
+output/
+├── decision_log.json
+├── final_results/
+│   ├── 6_Pred.json          ← 最终结果（components / pins / nets）
+│   ├── 12_Pred.json
+│   └── decision_log.json    ← token 用量、成功案例数、stop_reason
+└── diagnostics/
+    ├── tile_status.json     ← 每块瓦片的请求状态
+    ├── 6_cv.json            ← 几何层改动与告警
+    └── 6_tile_0.json ...    ← 每次模型调用的原始响应
+```
+
+`*_Pred.json` 的结构与评分字段一致：
+
+```json
+{"components": {"U1": {"Name": "...", "type": "box", "value": null, "bbox": [x1,y1,x2,y2]}},
+ "pins": {"U1": {"pin_11": {"pinname": "MOSI", "point": {"x": ..., "y": ...}}}},
+ "nets": {"N1": {"hyperGraph": "(U1.11, ...)", "edges": {...}}}}
+```
+
+### 5. 如何确认跑成功
+
+- `final_results/*_Pred.json` 的数量等于输入图像数量
+- 每个文件都是合法 JSON，且 `components / pins / nets` 三个键存在
+- `decision_log.json` 中 `successful_cases` 与 `cases` 一致；关注 `token_usage.total_tokens` 与 `stop_reason`
+- 若 `stop_reason` 是 `Run budget`，说明自设预算到了，可用 `LLM_RUN_BUDGET_SECONDS` 调大
+
+## 常用环境变量
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `LLM_MAX_TOKENS` | 16384 | 单次回答上限 |
+| `LLM_WORKERS` | 6 | 并发请求数 |
+| `LLM_TIMEOUT_SECONDS` | 180 | 单次请求超时 |
+| `LLM_RUN_BUDGET_SECONDS` | 自动 | 整批运行预算；未设时按 `min(6300, max(1050, 60×案例数))` 秒 |
+| `LLM_IC_REFINE` | 1 | IC 槽位精修开关 |
+| `LLM_SYMBOL_REVIEW` | 1 | 符号复核开关 |
+| `HYBRID_REVIEW_ROUTER` | enabled | 复核门控路由 |
+| `LOCAL_DETECTOR_WEIGHTS` | models/detector.onnx | 本地检测器权重 |
+| `CV_ADAPTIVE_PALETTE` | 1 | 自适应配色 |
+
+模型温度为 0，输出可复现（受服务端实现影响）。完整的变量清单见 `Dockerfile`。
+
 ## 仓库结构
 
 ```
 .
 ├── Dockerfile              构建镜像（PyPI 依赖）
-├── Dockerfile.offline      原比赛包构建方式（使用 wheels/ 离线安装，需自行补齐 wheels）
+├── Dockerfile.offline      离线构建（需自行补齐 wheels/）
 ├── requirements.txt
 ├── run.sh                  入口：-input <dir> -output <dir>
-├── agent.py                主流程与降级链
+├── agent.py                主流程、降级链、请求预算
 ├── tile_model.py           瓦片识别与双视图请求
 ├── vision.py               几何层：掩膜、符号体、引脚接点、连通判据
 ├── symbol_geometry.py      符号几何（含二极管等）
@@ -37,26 +152,14 @@ VLSI CAD Fall 2026 课程项目 ｜ 选题来自 2026 EDA 精英挑战赛 赛题
 ├── result_format.py        结果规范化与校验
 ├── tile_prompt.txt         提示词
 ├── ic_library.json         公开器件引脚库
-└── models/                 检测器权重与类别
+├── models/                 检测器权重与类别
+└── sample/                 公开样例图 6.png 与 6_GT.json（冒烟测试）
 ```
 
-## 复现方式
+## 说明与限制
 
-```bash
-docker build -t eda2606n5 .
-docker run --rm \
-  -e LLM_API_KEY=... -e LLM_BASE_URL=... -e LLM_MODEL=... \
-  -v /path/to/images:/data -v /path/to/out:/out \
-  eda2606n5 -input /data -output /out
-```
-
-主要环境变量（均有默认值）：`LLM_ENABLE_THINKING=0`、`LLM_WORKERS=6`、`LLM_TIMEOUT_SECONDS=180`、
-`LLM_MAX_TOKENS=16384`、`HYBRID_REVIEW_ROUTER=enabled`、`LOCAL_DETECTOR_WEIGHTS=/submission/models/detector.onnx`。
-
-模型温度为 0，所有参数走环境变量，包内不含任何凭据。
-
-## 说明
-
-- 离线依赖的 `wheels/`（约 95 MB）未纳入本仓库，可用 `pip install -r requirements.txt` 联网安装。
+- 无 API 密钥时程序会直接退出（`Missing LLM_API_KEY`）；单次请求失败不会中断整批，失败块会按降级链用几何结果兜底。
+- 运行时间与 token 消耗取决于图像数量与 API 速度；我们 46 例的终测平均约 3.5 万 token/例。
+- 离线依赖 `wheels/`（约 95 MB）未纳入本仓库，可用 `pip install -r requirements.txt` 联网安装。
 - 本仓库只包含源代码与运行所需文件；课程报告与幻灯片通过教学网单独提交。
 - 贡献边界：几何层、锚点、槽位、连通判据、门控与校验为本组实现；多模态模型接口未做微调；引脚库为公开资料；ONNX 检测器由 Dataset300 训练。
